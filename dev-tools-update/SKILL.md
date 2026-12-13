@@ -1,0 +1,28 @@
+---
+name: dev-tools-update
+description: 更新本机开发工具、检查更新脚本或配置按机器执行的开发工具定时任务时使用。
+---
+
+# 开发工具更新
+
+脚本可脱离 Agent 独立运行；仓库只保存更新逻辑，机器配置、凭据、日志和定时任务留在本机。
+
+## 工作流
+
+1. 查看 `scripts/dev_tools_update.py --help`，确认目标工具的安装方式、当前路径和权限。`ntn` 优先 `~/.local/bin/ntn`，可用可信的本地配置指定其他绝对路径；Codex 需要 Homebrew cask，Claude 使用自己的 `update`。
+2. 默认一次处理一个指定工具：`python3 scripts/dev_tools_update.py --tool grok` 只显示计划。只有用户要求执行更新时才加 `--apply`；批量必须显式使用 `--all`，并通过本机配置的 `enabled` 列表限制范围。不能以安装 skill 代替用户同意运行升级或创建定时任务。
+3. 脚本输出每项命令和结果，部分失败继续处理但整体非零。`ntn` 额外检查实际版本；其他工具的 `COMPLETED` 仅代表命令退出码为零，不能声称版本已变化。目标不可执行或配置不正确时停止并说明，不自动安装缺失工具。
+4. 需要定时运行时，先展示本机配置和计划，明确时间、日志与通知，再使用目标系统已有的调度器；每台机器独立配置。Hermes 脚本任务有脚本目录和运行环境约束，以目标版本文档为准。先验证离线模拟，不直接改动现有定时任务或覆盖它。
+5. 仓库是公开的，不提交配置中的私密路径、凭据、日志或系统快照；不要自动从 GitHub 拉取未经确认的最新代码后立即执行。
+
+## 单独使用
+
+无需安装 Skill、无需 Hermes：Python 3.9+ 在 macOS / Linux 上运行脚本。完整用法和配置见 [独立脚本说明](references/standalone.md)。脚本只使用 Python 标准库。
+
+```bash
+python3 scripts/dev_tools_update.py --tool grok             # 仅预览
+python3 scripts/dev_tools_update.py --tool grok --apply     # 确认后执行
+python3 scripts/dev_tools_update.py --all --config /path/to/local.json  # 批量预览
+```
+
+运行测试：`python3 -m unittest discover -s tests -v`。不要在无授权时真实执行更新。
