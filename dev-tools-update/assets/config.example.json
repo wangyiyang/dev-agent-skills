@@ -1,0 +1,4 @@
+{
+  "enabled": ["grok", "agy", "pi", "pi-extensions", "ntn", "agent-browser", "codex", "claude", "gh"],
+  "paths": {}
+}

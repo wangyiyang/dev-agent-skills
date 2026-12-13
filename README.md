@@ -26,6 +26,14 @@ npx skills remove <skill>   # 卸载
 
 建议把私密配置文件（例如 `.worktree-links.local.json`）加入业务项目的 `.gitignore`，避免泄露。
 
+## dev-tools-update
+
+按本机配置预览或更新开发工具；每次默认只选一个工具，批量需要显式 `--all`。附带不依赖 Agent 的 Python 脚本，默认只预览，执行更新需显式 `--apply`。
+
+- [Skill 与操作说明](dev-tools-update/SKILL.md)
+- [独立脚本、本机配置与调度说明](dev-tools-update/references/standalone.md)
+- 安装 skill 不会自动升级工具或创建定时任务；不同机器的配置和凭据不入库。
+
 ## issue-worktree
 
 从 GitHub Issue 或 Linear Issue 自动创建 Git 分支 + `git worktree`（并复用已存在 worktree）。
