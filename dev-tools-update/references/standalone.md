@@ -23,7 +23,7 @@ python3 scripts/dev_tools_update.py --tool grok --apply  # 真正执行
 }
 ```
 
-`paths` 的键是可执行文件名（如 `pi`、`brew`、`npx`），值为绝对路径；无需配置的路径可省略。配置是可信本地输入，不要使用不信任的配置。无路径配置时查找 PATH；`ntn` 先尝试 `~/.local/bin/ntn`。通过 `--config /absolute/path/config.json` 可选择其他配置。
+`paths` 的键是可执行文件名（如 `pi`、`brew`、`npx`），值为绝对路径；无需配置的路径可省略。配置是可信本地输入，不要使用不信任的配置。无路径配置时查找 PATH；`ntn` 先尝试 `~/.local/bin/ntn`。`ntn` 自动更新仅支持此路径的官方独立普通文件，拒绝覆盖符号链接、npm 或 Homebrew 安装，其他安装方式需用相应包管理器更新。通过 `--config /absolute/path/config.json` 可选择其他配置。
 
 ```bash
 python3 scripts/dev_tools_update.py --all                  # 只预览启用项
@@ -32,7 +32,7 @@ python3 scripts/dev_tools_update.py --tool gh --apply --timeout 120
 python3 -m unittest discover -s tests -v
 ```
 
-默认每个命令最多运行 300 秒；单项失败或超时不阻止其他已选项，最终退出码为非零。任何选中工具缺失时先整体退出，不做部分更新。同一用户的更新运行以本地锁防止重叠。`ntn` 输出前后实际版本，并在可识别到的更新目标与实际版本不一致时返回失败；其他工具退出码为零只代表命令完成，不能保证版本发生变化。
+默认每个命令最多运行 300 秒；`ntn` 的版本查询使用该时间限制，下载有单独的 90 秒网络限时。单项失败或超时不阻止其他已选项，最终退出码为非零。任何选中工具缺失时先整体退出，不做部分更新。同一用户的更新运行以本地锁防止重叠。`ntn` 的非交互 `update --json` 可能只查询、不安装；发现新版本时，脚本通过 `curl` 下载官方发布包及 SHA-256 校验和，核对后验证暂存文件版本并原子替换、回读。其他工具退出码为零只代表命令完成，不能保证版本发生变化。
 
 ## 定时运行
 

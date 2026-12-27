@@ -3,6 +3,10 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+import importlib.util
+import hashlib
+import io
+import tarfile
 
 SCRIPT = pathlib.Path(__file__).resolve().parents[1] / 'scripts' / 'dev_tools_update.py'
 
@@ -76,7 +80,8 @@ class UpdateCLITests(unittest.TestCase):
     def test_ntn_not_updated_when_preflight_version_unavailable(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = pathlib.Path(tmp)
-            binary = p / 'ntn'
+            binary = p / '.local/bin/ntn'
+            binary.parent.mkdir(parents=True)
             binary.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then exit 1; else echo called >> "$CALLS"; fi\n')
             binary.chmod(0o755)
             env = dict(os.environ, PATH=f'{tmp}:/usr/bin:/bin', HOME=tmp, CALLS=str(p / 'calls'))
@@ -87,7 +92,8 @@ class UpdateCLITests(unittest.TestCase):
     def test_ntn_claimed_new_version_but_binary_unchanged_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = pathlib.Path(tmp)
-            binary = p / 'ntn'
+            binary = p / '.local/bin/ntn'
+            binary.parent.mkdir(parents=True)
             binary.write_text('#!/bin/sh\nif [ "$1" = "--version" ]; then echo "ntn 0.23.17"; else printf "0.23.17\\t0.23.38\\ttrue\\n"; fi\n')
             binary.chmod(0o755)
             env = dict(os.environ, PATH=f'{tmp}:/usr/bin:/bin', HOME=tmp)
@@ -106,6 +112,41 @@ class UpdateCLITests(unittest.TestCase):
             result = self.run_cli('--tool', 'codex', '--apply', env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((p / 'calls').read_text().splitlines(), ['brew:upgrade --cask codex'])
+
+    def test_ntn_official_release_verification_and_atomic_install(self):
+        spec = importlib.util.spec_from_file_location('updater', SCRIPT)
+        assert spec is not None and spec.loader is not None
+        updater = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(updater)
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = pathlib.Path(tmp) / 'ntn'
+            binary.write_bytes(b'old')
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode='w:gz') as tar:
+                payload = b'#!/bin/sh\necho ntn 0.23.38\n'
+                member = tarfile.TarInfo('ntn-aarch64-apple-darwin/ntn')
+                member.size = len(payload)
+                tar.addfile(member, io.BytesIO(payload))
+            archive = data.getvalue()
+            checksum = (hashlib.sha256(archive).hexdigest() + '  ntn-aarch64-apple-darwin.tar.gz\n').encode()
+            def fetch(url, limit):
+                return checksum if url.endswith('.sha256') else archive
+            updater.install_ntn_release(binary, '0.23.38', 'aarch64-apple-darwin', fetch)
+            self.assertEqual(updater.ntn_version(str(binary)), '0.23.38')
+
+    def test_ntn_bad_checksum_preserves_old_binary(self):
+        spec = importlib.util.spec_from_file_location('updater_checksum', SCRIPT)
+        assert spec is not None and spec.loader is not None
+        updater = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(updater)
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = pathlib.Path(tmp) / 'ntn'
+            binary.write_bytes(b'old')
+            def fetch(url, limit):
+                return (b'0' * 64 + b'  ntn-aarch64-apple-darwin.tar.gz\n') if url.endswith('.sha256') else b'bad archive'
+            with self.assertRaises(ValueError):
+                updater.install_ntn_release(binary, '0.23.38', 'aarch64-apple-darwin', fetch)
+            self.assertEqual(binary.read_bytes(), b'old')
 
     def test_timeout_returns_failure(self):
         with tempfile.TemporaryDirectory() as tmp:

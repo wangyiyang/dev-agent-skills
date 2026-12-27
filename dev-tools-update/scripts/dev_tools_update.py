@@ -2,6 +2,8 @@
 """Plan or update selected developer tools; no agent or scheduler required."""
 import argparse
 import fcntl
+import hashlib
+import io
 import json
 import os
 import platform
@@ -12,6 +14,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
+import tempfile
 
 TOOLS = {
     'grok': ('grok', 'update'),
@@ -88,6 +92,97 @@ def ntn_version(binary):
     return match.group(0) if rc == 0 and match else None
 
 
+def ntn_download(url, limit):
+    curl = shutil.which('curl')
+    if not curl:
+        raise ValueError('curl is required for ntn updates')
+    result = subprocess.run([curl, '-fsSL', '--proto', '=https', '--proto-redir', '=https',
+                             '--max-time', '90', '--max-filesize', str(limit), url],
+                            capture_output=True, timeout=100, check=True)
+    if len(result.stdout) > limit:
+        raise ValueError('release download exceeds size limit')
+    return result.stdout
+
+
+def install_ntn_release(binary, version, target, fetch=ntn_download):
+    targets = {'aarch64-apple-darwin', 'x86_64-apple-darwin',
+               'aarch64-unknown-linux-musl', 'x86_64-unknown-linux-musl'}
+    if not re.fullmatch(r'\d+\.\d+\.\d+', version) or target not in targets:
+        raise ValueError('invalid ntn release version or target')
+    name = f'ntn-{target}.tar.gz'
+    url = f'https://ntn.dev/releases/v{version}/{name}'
+    archive = fetch(url, 200 * 1024 * 1024)
+    checksum = fetch(url + '.sha256', 4096).decode('ascii').strip()
+    match = re.fullmatch(r'([0-9a-fA-F]{64})\s+\*?' + re.escape(name), checksum)
+    if not match or hashlib.sha256(archive).hexdigest() != match.group(1).lower():
+        raise ValueError('official ntn checksum mismatch')
+    with tarfile.open(fileobj=io.BytesIO(archive), mode='r:gz') as pack:
+        member = pack.getmember(f'ntn-{target}/ntn')
+        if not member.isfile() or not 0 < member.size <= 250 * 1024 * 1024:
+            raise ValueError('invalid release binary')
+        source = pack.extractfile(member)
+        if source is None:
+            raise ValueError('release binary missing')
+        payload = source.read()
+    binary = Path(binary)
+    if binary.is_symlink():
+        raise ValueError('refusing to replace a symlink')
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix='.ntn-update-', dir=str(binary.parent), delete=False) as handle:
+            staged = Path(handle.name)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        staged.chmod(0o755)
+        if ntn_version(str(staged)) != version:
+            raise ValueError('staged ntn version not verified')
+        os.replace(staged, binary)
+        staged = None
+        if ntn_version(str(binary)) != version:
+            raise ValueError('installed ntn version not verified')
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
+def update_ntn(binary, timeout):
+    # Only the official user-local standalone install may be replaced; package
+    # manager ownership and arbitrary configured paths must never be guessed.
+    expected = Path.home() / '.local' / 'bin' / 'ntn'
+    if Path(binary) != expected or expected.is_symlink():
+        raise ValueError('ntn result not verified: requires standalone ~/.local/bin/ntn')
+    before = ntn_version(binary)
+    if not before:
+        raise ValueError('ntn executable version not verified before updating')
+    rc, output = execute([binary, 'update', '--json'], timeout)
+    if rc:
+        raise ValueError(f'ntn update check failed (exit {rc})')
+    try:
+        data = json.loads(output)
+    except ValueError as exc:
+        raise ValueError('ntn result not verified: invalid JSON') from exc
+    if not isinstance(data, dict):
+        raise ValueError('ntn result not verified: invalid JSON object')
+    current, latest, available = data.get('current_version'), data.get('latest_version'), data.get('update_available')
+    if (not isinstance(latest, str) or not re.fullmatch(r'\d+\.\d+\.\d+', latest)
+            or current != before or not isinstance(available, bool)
+            or available != (current != latest)
+            or tuple(map(int, latest.split('.'))) < tuple(map(int, current.split('.')))):
+        raise ValueError('ntn result not verified: invalid update response')
+    print(f'VERSION ntn {before} -> {latest} (available={available})', flush=True)
+    if available:
+        targets = {('Darwin', 'arm64'): 'aarch64-apple-darwin',
+                   ('Darwin', 'x86_64'): 'x86_64-apple-darwin',
+                   ('Linux', 'aarch64'): 'aarch64-unknown-linux-musl',
+                   ('Linux', 'x86_64'): 'x86_64-unknown-linux-musl'}
+        target = targets.get((platform.system(), platform.machine()))
+        if not target:
+            raise ValueError('unsupported ntn platform')
+        install_ntn_release(binary, latest, target)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     select = parser.add_mutually_exclusive_group(required=True)
@@ -109,7 +204,10 @@ def main():
     for tool in selected:
         try:
             commands[tool] = resolve_command(tool, config)
-            print(f'PLAN {tool}: {shlex.join(commands[tool])}', flush=True)
+            if tool == 'ntn':
+                print(f'PLAN ntn: check {commands[tool][0]} update --json; install verified official release if available', flush=True)
+            else:
+                print(f'PLAN {tool}: {shlex.join(commands[tool])}', flush=True)
         except ValueError as exc:
             print(f'ERROR {exc}', file=sys.stderr, flush=True)
             failures += 1
@@ -127,25 +225,20 @@ def main():
             print('ERROR another update is running', file=sys.stderr)
             return 1
         for tool, command in commands.items():
-            before = ntn_version(command[0]) if tool == 'ntn' else None
-            if tool == 'ntn' and not before:
-                failures += 1
-                print('FAILED ntn: cannot verify executable version before updating', flush=True)
-                continue
             print(f'RUN {tool}', flush=True)
-            try:
-                rc, output = execute(command, args.timeout)
-            except OSError as exc:
-                rc, output = 1, str(exc)
-            if output:
-                print(output, end='' if output.endswith('\n') else '\n', flush=True)
             if tool == 'ntn':
-                after = ntn_version(command[0])
-                print(f'VERSION ntn {before or "unknown"} -> {after or "unknown"}')
-                versions = re.findall(r'\b\d+\.\d+\.\d+\b', output)
-                if not before or not after or (len(versions) >= 2 and after != versions[1]):
-                    print('ERROR ntn result not verified against the executable version')
+                try:
+                    rc = update_ntn(command[0], args.timeout)
+                except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.SubprocessError) as exc:
                     rc = 1
+                    print(f'ERROR {exc}', flush=True)
+            else:
+                try:
+                    rc, output = execute(command, args.timeout)
+                except OSError as exc:
+                    rc, output = 1, str(exc)
+                if output:
+                    print(output, end='' if output.endswith('\n') else '\n', flush=True)
             if rc:
                 failures += 1
                 print(f'FAILED {tool} (exit {rc})', flush=True)
