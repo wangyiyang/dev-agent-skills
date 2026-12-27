@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> 开发技能已迁至 [wangyiyang/skills](https://github.com/wangyiyang/skills)，后续更新和问题反馈请前往新仓库。
+> 安装示例：`npx skills add wangyiyang/skills --skill issue-worktree`。已有安装不会自动切换来源，请按原安装范围重新安装。下文保留迁移前的说明。
+
 # dev-agent-skills
 
 个人开发使用的 Agent Skills 仓库，适用于 Claude Code、Pi、Codex 等各类开发 Agent。
